@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -23,7 +24,10 @@ enum class version {
   dce_security = 2,
   name_md5 = 3,
   random = 4,
-  name_sha1 = 5
+  name_sha1 = 5,
+  reordered_time = 6,
+  unix_time = 7,
+  custom = 8
 };
 
 class uuid {
@@ -35,6 +39,8 @@ public:
   constexpr uuid() = default;
 
   static uuid v4();
+
+  static uuid v7();
 
   static std::optional<uuid> from_string(std::string_view str) noexcept;
 
@@ -114,6 +120,36 @@ inline uuid::value_type generate_v4_bytes(Engine &engine) {
 inline uuid uuid::v4() {
   auto &engine = detail::global_engine();
   return from_bytes(detail::generate_v4_bytes(engine));
+}
+
+inline uuid uuid::v7() {
+  using namespace std::chrono;
+
+  const auto now = time_point_cast<milliseconds>(system_clock::now());
+  auto timestamp = static_cast<std::uint64_t>(now.time_since_epoch().count());
+
+  value_type bytes{};
+  for (int i = 5; i >= 0; --i) {
+    bytes[static_cast<std::size_t>(i)] =
+        static_cast<std::uint8_t>(timestamp & 0xFFu);
+    timestamp >>= 8;
+  }
+
+  auto &engine = detail::global_engine();
+  std::uniform_int_distribution<std::uint16_t> dist12(0, 0x0FFF);
+  const auto rand_a = dist12(engine);
+
+  bytes[6] = static_cast<std::uint8_t>(0x70 | ((rand_a >> 8) & 0x0Fu));
+  bytes[7] = static_cast<std::uint8_t>(rand_a & 0xFFu);
+
+  std::uniform_int_distribution<int> byte_dist(0, 255);
+  for (std::size_t i = 8; i < bytes.size(); ++i) {
+    bytes[i] = static_cast<std::uint8_t>(byte_dist(engine));
+  }
+
+  bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3Fu) | 0x80u);
+
+  return from_bytes(bytes);
 }
 
 inline std::optional<uuid> uuid::from_string(std::string_view str) noexcept {
@@ -203,6 +239,12 @@ inline constexpr version uuid::detect_version() const noexcept {
     return version::random;
   case 5:
     return version::name_sha1;
+  case 6:
+    return version::reordered_time;
+  case 7:
+    return version::unix_time;
+  case 8:
+    return version::custom;
   default:
     return version::unknown;
   }
